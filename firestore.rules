@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signedIn(){return request.auth != null;}
+  function admin(){return signedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.admin == true;}
+  match /users/{uid}{
+   allow read: if signedIn() && (request.auth.uid == uid || admin());
+   allow create: if signedIn() && request.auth.uid == uid && request.resource.data.admin == false && request.resource.data.email == request.auth.token.email;
+   allow update: if admin() || (signedIn() && request.auth.uid == uid && request.resource.data.admin == resource.data.admin && request.resource.data.email == resource.data.email);
+   allow delete: if admin();
+  }
+  match /products/{id}{
+   allow read: if true;
+   allow create,delete: if admin();
+   allow update: if admin() || (signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']) && request.resource.data.stock >= 0 && request.resource.data.stock < resource.data.stock);
+  }
+  match /orders/{id}{
+   allow read: if signedIn() && (resource.data.uid == request.auth.uid || admin());
+   allow create: if signedIn() && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'pending' && request.resource.data.total is number;
+   allow update,delete: if admin();
+  }
+ }
+}
