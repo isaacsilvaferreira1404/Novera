@@ -1,0 +1,9 @@
+import admin from 'firebase-admin';import crypto from 'node:crypto';
+let app;
+export function database(){if(!app){const raw=process.env.FIREBASE_SERVICE_ACCOUNT_JSON;if(!raw)throw Error('FIREBASE_SERVICE_ACCOUNT_JSON não configurado');const service=JSON.parse(raw);app=admin.initializeApp({credential:admin.credential.cert(service)});}return admin.firestore();}
+const secret=()=>{const raw=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON||'{}');if(!raw.private_key)throw Error('Chave de serviço ausente');return crypto.createHash('sha256').update(raw.private_key+'novera-session-v1').digest();}
+export function session(req){try{const cookie=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('novera_session='))?.slice(15);if(!cookie)return null;const [data,sig]=cookie.split('.');if(!data||!sig)return null;const expected=crypto.createHmac('sha256',secret()).update(data).digest('base64url');if(sig.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return null;const payload=JSON.parse(Buffer.from(data,'base64url').toString());return payload.exp>Date.now()?payload:null}catch{return null}}
+export function setSession(res,uid){const data=Buffer.from(JSON.stringify({uid,exp:Date.now()+7*86400000})).toString('base64url');const sig=crypto.createHmac('sha256',secret()).update(data).digest('base64url');res.setHeader('Set-Cookie','novera_session='+data+'.'+sig+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800')}
+export function clearSession(res){res.setHeader('Set-Cookie','novera_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0')}
+export async function identity(req){const s=session(req);if(!s)return null;const snap=await database().collection('users').doc(s.uid).get();return snap.exists?{uid:s.uid,email:snap.data().email,admin:snap.data().admin===true}:null}
+export function fail(res,e){return res.status(400).json({error:e.message||'Erro na operação'})}
