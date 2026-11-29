@@ -4,7 +4,7 @@ export default async function handler(req,res){
  try{
  if(req.method!=='POST')return res.status(405).json({error:'Método inválido'});
  const user=await identity(req);if(!user?.admin)return res.status(403).json({error:'Apenas administradores podem enviar imagens'});
- const token=process.env.GITHUB_TOKEN;if(!token)return res.status(503).json({error:'Configure GITHUB_TOKEN nas variáveis da Vercel'});
+ const token=process.env.GITHUB_UPLOAD_TOKEN;if(!token)return res.status(503).json({error:'Configure GITHUB_UPLOAD_TOKEN nas variáveis da Vercel'});
  const {data,mime}=req.body||{};
  if(!['image/jpeg','image/png','image/webp'].includes(mime))return res.status(400).json({error:'Use JPG, PNG ou WebP'});
  if(typeof data!=='string'||data.length>5500000||!/^[-A-Za-z0-9+/=]+$/.test(data))return res.status(400).json({error:'Imagem inválida ou muito grande (máximo 4 MB)'});
