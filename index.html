@@ -11,7 +11,7 @@ import {getFirestore,collection,getDocs,addDoc,doc,getDoc,setDoc,serverTimestamp
 import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {firebaseConfig} from './firebase-config.js';
 const $=id=>document.getElementById(id),money=n=>Number(n||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}),escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let db,auth,user=null,isAdmin=false,products=[],cart=JSON.parse(localStorage.getItem('novera-cart')||'[]'),shipping=null,address=null;
+let db,auth,user=null,isAdmin=false,products=[],cart=JSON.parse(localStorage.getItem('novera-cart')||'[]'),shipping=null,address=null,cepRequest=0,shippingRequest=0;
 try{const app=initializeApp(firebaseConfig);db=getFirestore(app);auth=getAuth(app)}catch(e){$('status').textContent='Configure firebase-config.js para conectar a loja.'}
 function save(){localStorage.setItem('novera-cart',JSON.stringify(cart));renderCart()}
 function renderProducts(){const term=$('search').value.toLowerCase(),cat=$('category').value;const items=products.filter(p=>p.name.toLowerCase().includes(term)&&(!cat||p.category===cat));$('products').innerHTML=items.map(p=>'<article class="product"><img src="'+escape(p.image)+'" alt="'+escape(p.name)+'" loading="lazy"><div class="info"><h3>'+escape(p.name)+'</h3><p class="price">'+money(p.price)+'</p><p class="muted">Estoque: '+Number(p.stock||0)+'</p><button class="btn" data-add="'+escape(p.id)+'" '+(p.stock<1?'disabled':'')+'>Adicionar à sacola</button>'+(isAdmin?'<button class="plain" data-delete="'+escape(p.id)+'">Excluir</button>':'')+'</div></article>').join('');$('status').textContent=items.length?'': 'Nenhum produto encontrado.'}
@@ -23,9 +23,43 @@ function openPanel(id){closePanels();$(id).classList.add('show');$('overlay').cl
 if(auth)onAuthStateChanged(auth,async u=>{user=u;isAdmin=false;if(u){try{const ref=doc(db,'users',u.uid),snap=await getDoc(ref);if(!snap.exists())await setDoc(ref,{email:u.email,admin:false,createdAt:serverTimestamp()});else isAdmin=snap.data().admin===true}catch(e){console.warn(e)}}$('userStatus').textContent=u?'Conectado: '+u.email:'Entre ou crie sua conta.';$('authForm').classList.toggle('hidden',!!u);$('logoutBtn').classList.toggle('hidden',!u);$('admin').classList.toggle('hidden',!isAdmin);renderProducts()});
 async function authAction(register){try{if(!auth)throw Error('Configure o Firebase');const email=$('email').value,password=$('password').value;if(register)await createUserWithEmailAndPassword(auth,email,password);else await signInWithEmailAndPassword(auth,email,password);$('authMsg').textContent='Conta conectada.'}catch(e){$('authMsg').textContent=e.message}}$('authForm').onsubmit=e=>{e.preventDefault();authAction(false)};$('registerBtn').onclick=()=>authAction(true);$('logoutBtn').onclick=()=>signOut(auth);
 $('productForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin)return;const f=new FormData(e.target);try{await addDoc(collection(db,'products'),{name:String(f.get('name')).trim(),price:Number(f.get('price')),category:String(f.get('category')).trim(),image:String(f.get('image')),stock:Number(f.get('stock')),createdAt:serverTimestamp()});e.target.reset();$('adminMsg').textContent='Produto cadastrado.';await loadProducts()}catch(err){$('adminMsg').textContent=err.message}};
-$('cep').oninput=()=>{address=null;shipping=null;renderCart();$('shippingResult').textContent='Calcule o frete após preencher o endereço.'};
-$('cep').onblur=async()=>{const cep=$('cep').value.replace(/\D/g,'');if(cep.length!==8)return;try{const r=await fetch('https://viacep.com.br/ws/'+cep+'/json/');const a=await r.json();if(a.erro)throw Error('CEP não encontrado');address=a;[['street','logradouro'],['district','bairro'],['city','localidade'],['state','uf']].forEach(([id,k])=>$(id).value=a[k]||'');$('shippingResult').textContent='Endereço encontrado. Informe o número e calcule o frete.'}catch(e){$('shippingResult').textContent=e.message}};
-$('shippingBtn').onclick=async()=>{shipping=null;renderCart();if(!address||!$('number').value.trim())return $('shippingResult').textContent='Informe CEP válido e número do imóvel.';$('shippingResult').textContent='Calculando rota...';try{const dest=[address.logradouro,$('number').value,address.bairro,address.localidade,address.uf,'Brasil'].filter(Boolean).join(', ');const response=await fetch('/api/shipping?destination='+encodeURIComponent(dest));const data=await response.json();if(!response.ok)throw Error(data.error||'Serviço de rotas indisponível');shipping=data.fee;$('shippingResult').textContent='Distância de rota: '+data.km.toFixed(2)+' km · Frete: '+money(shipping);renderCart()}catch(e){$('shippingResult').textContent=e.message+' Configure a API de rotas no servidor.'}};
+
+async function lookupCep(){
+ const cep=$('cep').value.replace(/\D/g,'');const token=++cepRequest;
+ address=null;shipping=null;renderCart();
+ if(cep.length!==8){$('shippingResult').textContent='Digite os 8 números do CEP.';return}
+ $('shippingResult').textContent='Consultando CEP...';
+ try{
+  const r=await fetch('https://viacep.com.br/ws/'+cep+'/json/');
+  if(!r.ok)throw Error('Consulta de CEP indisponível');
+  const a=await r.json();if(token!==cepRequest)return;
+  if(a.erro)throw Error('CEP não encontrado');
+  address=a;
+  [['street','logradouro'],['district','bairro'],['city','localidade'],['state','uf']].forEach(([id,k])=>$(id).value=a[k]||'');
+  $('shippingResult').textContent='Endereço preenchido. Calculando frete aproximado pelo CEP...';
+  await calculateShipping(true);
+ }catch(e){if(token===cepRequest)$('shippingResult').textContent=e.message}
+}
+let cepTimer;
+$('cep').oninput=()=>{clearTimeout(cepTimer);shipping=null;address=null;renderCart();if($('cep').value.replace(/\D/g,'').length===8)cepTimer=setTimeout(lookupCep,250)};
+async function calculateShipping(approximate=false){
+ if(!address)return;
+ const token=++shippingRequest;
+ const dest=[address.logradouro,!approximate?$('number').value:'',address.bairro,address.localidade,address.uf,'Brasil'].filter(Boolean).join(', ');
+ if(!approximate&&!$('number').value.trim())return;
+ $('shippingResult').textContent=approximate?'Calculando estimativa pelo CEP...':'Calculando frete para seu número...';
+ try{
+  const response=await fetch('/api/shipping?destination='+encodeURIComponent(dest));
+  const data=await response.json();
+  if(!response.ok)throw Error(data.error||'Serviço de rotas indisponível');
+  if(token!==shippingRequest)return;
+  shipping=approximate?null:data.fee;
+  $('shippingResult').textContent=(approximate?'Estimativa pelo CEP: ':'Distância de rota: ')+data.km.toFixed(2)+' km · '+money(data.fee)+(approximate?' — informe o número para confirmar o valor.':'');
+  renderCart();
+ }catch(e){if(token===shippingRequest)$('shippingResult').textContent=e.message+' Verifique a configuração da API de rotas na Vercel.'}
+}
+$('number').addEventListener('input',()=>{shipping=null;renderCart();clearTimeout(window.noveraNumberTimer);window.noveraNumberTimer=setTimeout(()=>calculateShipping(false),650)});
+$('shippingBtn').onclick=()=>calculateShipping(false);
 $('orderBtn').onclick=async()=>{if(!user)return $('orderMsg').textContent='Entre na sua conta para pedir.';if(!cart.length)return $('orderMsg').textContent='Sacola vazia.';if(shipping===null||!address)return $('orderMsg').textContent='Calcule o frete antes de continuar.';const items=cart.map(x=>({id:x.id,qty:x.qty}));try{await runTransaction(db,async tx=>{const refs=items.map(x=>doc(db,'products',x.id));const snaps=await Promise.all(refs.map(r=>tx.get(r)));let subtotal=0;const details=items.map((x,i)=>{const s=snaps[i];if(!s.exists()||s.data().stock<x.qty)throw Error('Produto indisponível ou estoque insuficiente');subtotal+=s.data().price*x.qty;return {...x,name:s.data().name,price:s.data().price}});snaps.forEach((s,i)=>tx.update(refs[i],{stock:s.data().stock-items[i].qty}));const orderRef=doc(collection(db,'orders'));tx.set(orderRef,{uid:user.uid,email:user.email,items:details,subtotal,shipping,total:subtotal+shipping,address:{cep:$('cep').value,street:$('street').value,number:$('number').value,complement:$('complement').value,city:$('city').value,state:$('state').value},status:'pending',createdAt:serverTimestamp()})});cart=[];shipping=null;save();await loadProducts();$('orderMsg').textContent='Pedido registrado! Aguarde confirmação da loja.'}catch(e){$('orderMsg').textContent='Erro ao registrar pedido: '+e.message}};
 loadProducts().then(renderCart);
 </script></body></html>
